@@ -146,10 +146,13 @@ bool tr_host_direct_token_matches(const char *candidate, const char *expected) {
 void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *token,
                                      char *out, size_t cap) {
     if (!out || cap == 0) return;
+    bool is_v6 = ip && strchr(ip, ':') != NULL && ip[0] != '[';
+    const char *lb = is_v6 ? "[" : "";
+    const char *rb = is_v6 ? "]" : "";
     if (tr_host_is_short_direct_token(token)) {
-        snprintf(out, cap, "http://%s:%u/t/%s", ip, (unsigned)port, token);
+        snprintf(out, cap, "http://%s%s%s:%u/t/%s", lb, ip ? ip : "", rb, (unsigned)port, token);
     } else {
-        snprintf(out, cap, "http://%s:%u/?token=%s", ip, (unsigned)port, token);
+        snprintf(out, cap, "http://%s%s%s:%u/?token=%s", lb, ip ? ip : "", rb, (unsigned)port, token);
     }
 }
 
@@ -526,7 +529,7 @@ int tr_host_start(tr_host_t *host) {
     uint16_t bound_port = tailhttp_port(host->http);
     if (host->cfg.direct_mode) {
         char ips[4][64];
-        size_t n = tr_tailscale_local_ipv4s(ips, 4);
+        size_t n = tr_tailscale_local_ips(ips, 4);
         tr_host_format_direct_share_url(n > 0 ? ips[0] : "127.0.0.1", bound_port,
                                         host->direct_token, host->url, sizeof(host->url));
     } else if (host->ts.running && host->ts.url[0] && !host->cfg.no_serve) {

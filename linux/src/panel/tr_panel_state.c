@@ -63,15 +63,18 @@ void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
         st->direct_addr_index = 0;
     }
     const char *addr = st->direct_addrs[st->direct_addr_index];
+    bool is_v6 = strchr(addr, ':') != NULL && addr[0] != '[';
+    const char *lb = is_v6 ? "[" : "";
+    const char *rb = is_v6 ? "]" : "";
     char qr_target[300];
     if (is_short_direct_token(st->direct_token)) {
-        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/t/%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-        snprintf(qr_target, sizeof(qr_target), "HTTP://%s:%u/T/%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
+        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s%s%s:%u/t/%s",
+                 lb, addr, rb, (unsigned)st->direct_port, st->direct_token);
+        snprintf(qr_target, sizeof(qr_target), "HTTP://%s%s%s:%u/T/%s",
+                 lb, addr, rb, (unsigned)st->direct_port, st->direct_token);
     } else {
-        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/?token=%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
+        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s%s%s:%u/?token=%s",
+                 lb, addr, rb, (unsigned)st->direct_port, st->direct_token);
         snprintf(qr_target, sizeof(qr_target), "%s", st->direct_url);
     }
 
@@ -569,7 +572,7 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
     }
 
     /* Collect local non-loopback IPv4 interfaces for Direct Network (LAN / VPN) */
-    st->direct_addr_count = tr_tailscale_local_ipv4s(st->direct_addrs, 8);
+    st->direct_addr_count = tr_tailscale_local_ips(st->direct_addrs, 8);
     if (st->direct_addr_index >= st->direct_addr_count) {
         st->direct_addr_index = 0;
     }

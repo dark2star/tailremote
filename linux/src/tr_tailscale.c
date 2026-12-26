@@ -460,6 +460,311 @@ size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out) {
     return count;
 }
 
+static bool parse_ipv6_bytes(const char *ip, struct in6_addr *out) {
+    if (!ip || !ip[0] || !out) return false;
+    char buf[64];
+    const char *p = ip;
+    if (*p == '[') {
+        p++;
+        const char *end = strchr(p, ']');
+        if (!end) return false;
+        size_t len = (size_t)(end - p);
+        if (len == 0 || len >= sizeof(buf)) return false;
+        memcpy(buf, p, len);
+        buf[len] = '\0';
+        p = buf;
+    }
+    const char *zone = strchr(p, '%');
+    if (zone) {
+        size_t len = (size_t)(zone - p);
+        if (len == 0 || len >= sizeof(buf)) return false;
+        if (p != buf) {
+            memcpy(buf, p, len);
+            buf[len] = '\0';
+            p = buf;
+        } else {
+            buf[len] = '\0';
+        }
+    }
+    return inet_pton(AF_INET6, p, out) == 1;
+}
+
+static bool is_excluded_in6(const struct in6_addr *a6) {
+    if (!a6) return true;
+    const uint8_t *b = a6->s6_addr;
+    if (IN6_IS_ADDR_UNSPECIFIED(a6) ||
+        IN6_IS_ADDR_LOOPBACK(a6) ||
+        IN6_IS_ADDR_LINKLOCAL(a6) ||
+        IN6_IS_ADDR_MULTICAST(a6) ||
+        IN6_IS_ADDR_V4MAPPED(a6) ||
+        IN6_IS_ADDR_V4COMPAT(a6)) {
+        return true;
+    }
+    /* Explicitly reject fe80::/10 even if macro differs */
+    if (b[0] == 0xfeu && (b[1] & 0xc0u) == 0x80u) return true;
+    return false;
+}
+
+static bool is_global_in6(const struct in6_addr *a6) {
+    if (!a6 || is_excluded_in6(a6)) return false;
+    return (a6->s6_addr[0] & 0xe0u) == 0x20u; /* 2000::/3 */
+}
+
+bool tr_tailscale_is_excluded_ipv6(const char *ip) {
+    struct in6_addr a6;
+    if (!parse_ipv6_bytes(ip, &a6)) return true;
+    return is_excluded_in6(&a6);
+}
+
+bool tr_tailscale_is_global_ipv6(const char *ip) {
+    struct in6_addr a6;
+    if (!parse_ipv6_bytes(ip, &a6)) return false;
+    return is_global_in6(&a6);
+}
+
+static void strip_authority_host(const char *authority, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!authority || !authority[0]) return;
+    while (*authority == ' ' || *authority == '\t') authority++;
+    if (*authority == '[') {
+        authority++;
+        const char *end = strchr(authority, ']');
+        size_t len = end ? (size_t)(end - authority) : strlen(authority);
+        if (len >= cap) len = cap - 1;
+        memcpy(out, authority, len);
+        out[len] = '\0';
+        return;
+    }
+    const char *colon = strrchr(authority, ':');
+    size_t len = colon ? (size_t)(colon - authority) : strlen(authority);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, authority, len);
+    out[len] = '\0';
+}
+
+static bool normalize_mapped_ipv4(const char *ip, char *out, size_t cap) {
+    struct in6_addr a6;
+    if (parse_ipv6_bytes(ip, &a6) && IN6_IS_ADDR_V4MAPPED(&a6)) {
+        struct in_addr v4;
+        memcpy(&v4.s_addr, a6.s6_addr + 12, 4);
+        return inet_ntop(AF_INET, &v4, out, (socklen_t)cap) != NULL;
+    }
+    return false;
+}
+
+/* Query Linux /proc/net/if_inet6 for address flags (returns true if found). */
+static bool lookup_linux_inet6_flags(const struct in6_addr *target, unsigned *flags_out, unsigned *scope_out) {
+    FILE *f = fopen("/proc/net/if_inet6", "r");
+    if (!f) return false;
+    char line[256];
+    bool found = false;
+    while (fgets(line, sizeof(line), f)) {
+        char hex[33];
+        unsigned ifidx = 0, plen = 0, scope = 0, flags = 0;
+        char ifname[64];
+        if (sscanf(line, "%32s %x %x %x %x %63s", hex, &ifidx, &plen, &scope, &flags, ifname) == 6 &&
+            strlen(hex) == 32) {
+            uint8_t bytes[16];
+            bool ok = true;
+            for (int i = 0; i < 16; ++i) {
+                unsigned v = 0;
+                if (sscanf(hex + i * 2, "%2x", &v) != 1) { ok = false; break; }
+                bytes[i] = (uint8_t)v;
+            }
+            if (ok && memcmp(bytes, target->s6_addr, 16) == 0) {
+                if (flags_out) *flags_out = flags;
+                if (scope_out) *scope_out = scope;
+                found = true;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+size_t tr_tailscale_local_ips(char out[][64], size_t max_out) {
+    if (!out || max_out == 0) return 0;
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0 || !ifaddr) return 0;
+
+    typedef struct {
+        char ip[64];
+        int rank;
+    } ranked_ip_t;
+    ranked_ip_t ranked[64];
+    size_t rcount = 0;
+
+    for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr) continue;
+        if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
+        char ip[64];
+        int rank = 10;
+        if (ifa->ifa_addr->sa_family == AF_INET) {
+            struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+            if (!inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip))) continue;
+            uint32_t addr = ntohl(sin->sin_addr.s_addr);
+            uint8_t a = (uint8_t)(addr >> 24);
+            uint8_t b = (uint8_t)(addr >> 16);
+            if (a == 127 || (a == 169 && b == 254) || (a == 198 && (b == 18 || b == 19))) continue;
+            if (a == 192 && b == 168) rank = 0;
+            else if (a == 100 && b >= 64 && b <= 127) rank = 2;
+            else if (a == 10 || (a == 172 && b >= 16 && b <= 31)) rank = 1;
+            else rank = 3;
+        } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+            struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)ifa->ifa_addr;
+            if (is_excluded_in6(&sin6->sin6_addr)) continue;
+            unsigned flags = 0, scope = 0;
+            bool is_temp = false;
+            if (lookup_linux_inet6_flags(&sin6->sin6_addr, &flags, &scope)) {
+                /* Skip non-global scope or tentative/deprecated/DAD-failed addresses. */
+                /* IFA_F_TEMPORARY=0x01, DADFAILED=0x08, DEPRECATED=0x20, TENTATIVE=0x40 */
+                if (scope != 0x00u || (flags & (0x08u | 0x20u | 0x40u)) != 0u) continue;
+                is_temp = (flags & 0x01u) != 0u;
+            }
+            if (!inet_ntop(AF_INET6, &sin6->sin6_addr, ip, sizeof(ip))) continue;
+            if (is_global_in6(&sin6->sin6_addr)) {
+                rank = is_temp ? 5 : 4;
+            } else {
+                /* ULA (fc00::/7) including Tailscale fd7a:115c:a1e0::/48 */
+                rank = is_temp ? 7 : 6;
+            }
+        } else {
+            continue;
+        }
+
+        bool dup = false;
+        for (size_t j = 0; j < rcount; ++j) {
+            if (strcmp(ranked[j].ip, ip) == 0) { dup = true; break; }
+        }
+        if (!dup && rcount < 64) {
+            snprintf(ranked[rcount].ip, sizeof(ranked[rcount].ip), "%s", ip);
+            ranked[rcount].rank = rank;
+            rcount++;
+        }
+    }
+    freeifaddrs(ifaddr);
+
+    for (size_t i = 1; i < rcount; ++i) {
+        ranked_ip_t key = ranked[i];
+        size_t j = i;
+        while (j > 0 && (key.rank < ranked[j - 1].rank ||
+                         (key.rank == ranked[j - 1].rank && strcmp(key.ip, ranked[j - 1].ip) < 0))) {
+            ranked[j] = ranked[j - 1];
+            j--;
+        }
+        ranked[j] = key;
+    }
+
+    size_t count = rcount < max_out ? rcount : max_out;
+    for (size_t i = 0; i < count; ++i) {
+        snprintf(out[i], 64, "%s", ranked[i].ip);
+    }
+    return count;
+}
+
+size_t tr_tailscale_resolve_direct_ips(const char *host_hdr, const char *client_ip,
+                                       const char in[][64], size_t in_count,
+                                       char out[][64], size_t max_out) {
+    if (!in || in_count == 0 || !out || max_out == 0) return 0;
+
+    int primary = -1;
+    if (host_hdr && host_hdr[0]) {
+        char raw_host[64];
+        strip_authority_host(host_hdr, raw_host, sizeof(raw_host));
+        char host_v4[64];
+        const char *match_host = normalize_mapped_ipv4(raw_host, host_v4, sizeof(host_v4)) ? host_v4 : raw_host;
+        struct in6_addr h6;
+        bool host_is_v6 = parse_ipv6_bytes(match_host, &h6);
+        for (size_t i = 0; i < in_count; ++i) {
+            if (strcmp(in[i], match_host) == 0) {
+                primary = (int)i;
+                break;
+            }
+            if (host_is_v6) {
+                struct in6_addr c6;
+                if (parse_ipv6_bytes(in[i], &c6) && memcmp(&h6, &c6, sizeof(h6)) == 0) {
+                    primary = (int)i;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (primary < 0 && client_ip && client_ip[0]) {
+        char norm_client[64];
+        const char *cip = normalize_mapped_ipv4(client_ip, norm_client, sizeof(norm_client)) ? norm_client : client_ip;
+        struct in_addr c4;
+        struct in6_addr c6;
+        if (inet_pton(AF_INET, cip, &c4) == 1) {
+            uint32_t ch = ntohl(c4.s_addr);
+            for (size_t i = 0; i < in_count; ++i) {
+                struct in_addr a4;
+                if (inet_pton(AF_INET, in[i], &a4) == 1 && (ntohl(a4.s_addr) & 0xFFFFFF00u) == (ch & 0xFFFFFF00u)) {
+                    primary = (int)i;
+                    break;
+                }
+            }
+            if (primary < 0) {
+                for (size_t i = 0; i < in_count; ++i) {
+                    struct in_addr a4;
+                    if (inet_pton(AF_INET, in[i], &a4) == 1 && (ntohl(a4.s_addr) & 0xFFFF0000u) == (ch & 0xFFFF0000u)) {
+                        primary = (int)i;
+                        break;
+                    }
+                }
+            }
+        } else if (parse_ipv6_bytes(cip, &c6)) {
+            /* Match IPv6 /64 prefix, then /48, then any global IPv6, then any IPv6. */
+            for (size_t i = 0; i < in_count; ++i) {
+                struct in6_addr a6;
+                if (parse_ipv6_bytes(in[i], &a6) && memcmp(a6.s6_addr, c6.s6_addr, 8) == 0) {
+                    primary = (int)i;
+                    break;
+                }
+            }
+            if (primary < 0) {
+                for (size_t i = 0; i < in_count; ++i) {
+                    struct in6_addr a6;
+                    if (parse_ipv6_bytes(in[i], &a6) && memcmp(a6.s6_addr, c6.s6_addr, 6) == 0) {
+                        primary = (int)i;
+                        break;
+                    }
+                }
+            }
+            if (primary < 0 && is_global_in6(&c6)) {
+                for (size_t i = 0; i < in_count; ++i) {
+                    struct in6_addr a6;
+                    if (parse_ipv6_bytes(in[i], &a6) && is_global_in6(&a6)) {
+                        primary = (int)i;
+                        break;
+                    }
+                }
+            }
+            if (primary < 0) {
+                for (size_t i = 0; i < in_count; ++i) {
+                    struct in6_addr a6;
+                    if (parse_ipv6_bytes(in[i], &a6)) {
+                        primary = (int)i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    size_t count = 0;
+    if (primary >= 0 && count < max_out) {
+        snprintf(out[count++], 64, "%s", in[primary]);
+    }
+    for (size_t i = 0; i < in_count && count < max_out; ++i) {
+        if ((int)i == primary) continue;
+        snprintf(out[count++], 64, "%s", in[i]);
+    }
+    return count;
+}
+
 static bool ts_is_alnum(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }

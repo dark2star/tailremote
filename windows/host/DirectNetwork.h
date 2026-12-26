@@ -33,6 +33,8 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err = nullptr);
 
 bool isExcludedDirectIPv4(std::string_view ip);
 bool isLinkLocalDirectIPv4(std::string_view ip);
+bool isExcludedDirectIPv6(std::string_view ip);
+bool isGlobalDirectIPv6(std::string_view ip);
 int directInterfaceRank(const DirectInterface& item, uint32_t ifType, bool isHardware, bool hasGateway);
 
 std::vector<DirectInterface> listDirectInterfaces();

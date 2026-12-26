@@ -279,8 +279,8 @@ bool tr_cli_extract_error(const char *body, size_t body_len, char *out, size_t c
 
 void tr_cli_print_direct_urls(uint16_t port, const char *token) {
     if (!token || !token[0]) return;
-    char ips[8][64];
-    size_t n = tr_tailscale_local_ipv4s(ips, 8);
+    char ips[16][64];
+    size_t n = tr_tailscale_local_ips(ips, 16);
     if (n == 0) return;
     printf("URLs:\n");
     for (size_t i = 0; i < n; ++i) {

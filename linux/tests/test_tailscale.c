@@ -204,6 +204,58 @@ int main(void) {
     CHECK(tr_tailscale_serve_start_with_bin(path, 7442, 7443, err, sizeof(err)) == 0);
     unlink(path);
 
+    /* 6. IPv6 classification and direct-mode candidate resolution */
+    CHECK(tr_tailscale_is_excluded_ipv6("::"));
+    CHECK(tr_tailscale_is_excluded_ipv6("::1"));
+    CHECK(tr_tailscale_is_excluded_ipv6("fe80::1"));
+    CHECK(tr_tailscale_is_excluded_ipv6("fe80::1%eth0"));
+    CHECK(tr_tailscale_is_excluded_ipv6("ff02::1"));
+    CHECK(tr_tailscale_is_excluded_ipv6("::ffff:192.168.1.1"));
+    CHECK(tr_tailscale_is_excluded_ipv6("::192.168.1.1"));
+    CHECK(tr_tailscale_is_excluded_ipv6("not-an-ip"));
+    CHECK(!tr_tailscale_is_excluded_ipv6("2001:db8::1"));
+    CHECK(!tr_tailscale_is_excluded_ipv6("2408:8207::1"));
+    CHECK(!tr_tailscale_is_excluded_ipv6("fd7a:115c:a1e0::1"));
+    CHECK(!tr_tailscale_is_excluded_ipv6("[2001:db8::1]"));
+
+    CHECK(tr_tailscale_is_global_ipv6("2001:db8::1"));
+    CHECK(tr_tailscale_is_global_ipv6("2409:8a00::1"));
+    CHECK(!tr_tailscale_is_global_ipv6("fd7a:115c:a1e0::1"));
+    CHECK(!tr_tailscale_is_global_ipv6("fc00::1"));
+    CHECK(!tr_tailscale_is_global_ipv6("fe80::1"));
+    CHECK(!tr_tailscale_is_global_ipv6("::1"));
+    CHECK(!tr_tailscale_is_global_ipv6("::ffff:1.2.3.4"));
+
+    const char cand_in[5][64] = {
+        "192.168.1.20",
+        "100.64.0.10",
+        "2409:8a00:1234:5678::10",
+        "2001:db8:abcd:0001::5",
+        "fd7a:115c:a1e0::10"
+    };
+    char cand_out[5][64];
+    size_t rcnt;
+
+    /* Non-canonical bracketed IPv6 Host header matches canonical candidate first */
+    rcnt = tr_tailscale_resolve_direct_ips("[2001:0DB8:abcd:1::5]:7444", "2408::99", cand_in, 5, cand_out, 5);
+    CHECK(rcnt == 5 && strcmp(cand_out[0], "2001:db8:abcd:0001::5") == 0);
+
+    /* Hostname with same-/64 IPv6 peer selects that /64 candidate first */
+    rcnt = tr_tailscale_resolve_direct_ips("home.example.com:7444", "2409:8a00:1234:5678::99", cand_in, 5, cand_out, 5);
+    CHECK(rcnt == 5 && strcmp(cand_out[0], "2409:8a00:1234:5678::10") == 0);
+
+    /* Hostname with same-/48 IPv6 peer selects that /48 candidate first */
+    rcnt = tr_tailscale_resolve_direct_ips("home.example.com:7444", "2001:db8:abcd:9999::2", cand_in, 5, cand_out, 5);
+    CHECK(rcnt == 5 && strcmp(cand_out[0], "2001:db8:abcd:0001::5") == 0);
+
+    /* Hostname with cross-ISP global IPv6 peer selects host's global IPv6 ahead of LAN IPv4 */
+    rcnt = tr_tailscale_resolve_direct_ips("home.example.com:7444", "2606:4700::1111", cand_in, 5, cand_out, 5);
+    CHECK(rcnt == 5 && strcmp(cand_out[0], "2409:8a00:1234:5678::10") == 0);
+
+    /* Hostname with IPv4-mapped IPv6 peer matches IPv4 /24 */
+    rcnt = tr_tailscale_resolve_direct_ips("home.example.com:7444", "::ffff:192.168.1.99", cand_in, 5, cand_out, 5);
+    CHECK(rcnt == 5 && strcmp(cand_out[0], "192.168.1.20") == 0);
+
     tr_ts_status_free(&st);
     rmdir(tmpdir);
 

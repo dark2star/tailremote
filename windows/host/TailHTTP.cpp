@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstring>
 #include <thread>
 
 namespace tv::http {
@@ -496,7 +497,16 @@ int Server::bind(const char* address, int port) {
     sockaddr_storage bound{};
     int len = sizeof(bound);
     int result = -1;
-    if (s != INVALID_SOCKET && listener == INVALID_SOCKET &&
+    bool dualStackOk = true;
+    if (s != INVALID_SOCKET && ai->ai_family == AF_INET6) {
+        const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(ai->ai_addr);
+        if (IN6_IS_ADDR_UNSPECIFIED(&sin6->sin6_addr)) {
+            DWORD v6only = 0;
+            dualStackOk = (setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY,
+                                      reinterpret_cast<const char*>(&v6only), sizeof(v6only)) == 0);
+        }
+    }
+    if (s != INVALID_SOCKET && listener == INVALID_SOCKET && dualStackOk &&
         !setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<char*>(&exclusive), sizeof(exclusive)) &&
         !::bind(s, ai->ai_addr, int(ai->ai_addrlen)) && !listen(s, SOMAXCONN) &&
         !getsockname(s, reinterpret_cast<sockaddr*>(&bound), &len)) {
@@ -539,7 +549,21 @@ void Server::listen_after_bind() {
         insertUnique(workers, s);
         std::thread([this, s, addr, len]{
             char host[NI_MAXHOST], port[NI_MAXSERV];
-            if (!getnameinfo(reinterpret_cast<const sockaddr*>(&addr), len, host, sizeof(host),
+            sockaddr_storage peerAddr = addr;
+            int peerLen = len;
+            if (peerAddr.ss_family == AF_INET6) {
+                auto* s6 = reinterpret_cast<sockaddr_in6*>(&peerAddr);
+                if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
+                    sockaddr_in v4{};
+                    v4.sin_family = AF_INET;
+                    v4.sin_port = s6->sin6_port;
+                    std::memcpy(&v4.sin_addr.s_addr, s6->sin6_addr.s6_addr + 12, 4);
+                    std::memset(&peerAddr, 0, sizeof(peerAddr));
+                    std::memcpy(&peerAddr, &v4, sizeof(v4));
+                    peerLen = sizeof(v4);
+                }
+            }
+            if (!getnameinfo(reinterpret_cast<const sockaddr*>(&peerAddr), peerLen, host, sizeof(host),
                              port, sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV))
                 serve(s, host, std::atoi(port));
             std::lock_guard finished(mutex);

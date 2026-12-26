@@ -261,20 +261,42 @@ actor HostHTTPServer {
         }
 
         // Start the new listener before stopping the existing one.
-        let newServer = TailHTTPServer(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
-        let newTask = Task {
-            do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
+        // Prefer dual-stack "::" (IPv4 + IPv6); fall back to IPv4-only if IPv6 is unavailable.
+        let primaryServer = TailHTTPServer(host: "::", port: config.port, reuse: true, pacer: pacer)
+        let primaryTask = Task {
+            do { try await primaryServer.run { request in await self.httpResponseDirect(to: request) } }
             catch is CancellationError { }
             catch {
                 NSLog("TailRemote Direct HTTP: %@", error.localizedDescription)
             }
         }
+        let newServer: TailHTTPServer
+        let newTask: Task<Void, Never>
         do {
-            try await newServer.waitUntilListening()
+            try await primaryServer.waitUntilListening()
+            newServer = primaryServer
+            newTask = primaryTask
         } catch {
-            await newServer.stop()
-            newTask.cancel()
-            throw error
+            await primaryServer.stop()
+            primaryTask.cancel()
+            guard gen == directGeneration else { return }
+            let fallbackServer = TailHTTPServer(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
+            let fallbackTask = Task {
+                do { try await fallbackServer.run { request in await self.httpResponseDirect(to: request) } }
+                catch is CancellationError { }
+                catch {
+                    NSLog("TailRemote Direct HTTP: %@", error.localizedDescription)
+                }
+            }
+            do {
+                try await fallbackServer.waitUntilListening()
+            } catch {
+                await fallbackServer.stop()
+                fallbackTask.cancel()
+                throw error
+            }
+            newServer = fallbackServer
+            newTask = fallbackTask
         }
 
         let boundPort = await newServer.listeningPort ?? config.port

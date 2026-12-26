@@ -418,6 +418,51 @@ final class DirectShortTokenTests: XCTestCase {
         )
     }
 
+    func testIPv6SupportFilteringURLsAndHostResolution() {
+        for ip in ["::", "::1", "fe80::1", "fe80::1%en0", "ff02::1", "::ffff:192.168.1.1", "::192.168.1.1", "invalid"] {
+            XCTAssertTrue(DirectNetwork.isExcludedIPv6(ip), "expected \(ip) to be excluded")
+        }
+        for ip in ["2001:db8::1", "2409:8a00::1", "fd7a:115c:a1e0::1", "[2001:db8::1]"] {
+            XCTAssertFalse(DirectNetwork.isExcludedIPv6(ip), "expected \(ip) to be allowed")
+        }
+        XCTAssertTrue(DirectNetwork.isGlobalIPv6("2001:db8::1"))
+        XCTAssertTrue(DirectNetwork.isGlobalIPv6("2409:8a00::1"))
+        XCTAssertFalse(DirectNetwork.isGlobalIPv6("fd7a:115c:a1e0::1"))
+        XCTAssertFalse(DirectNetwork.isGlobalIPv6("fe80::1"))
+
+        XCTAssertEqual(DirectNetwork.baseURL(ip: "2001:db8::1", port: 7444), "http://[2001:db8::1]:7444")
+        XCTAssertEqual(
+            DirectNetwork.shareURL(ip: "2001:db8::1", port: 7444, token: "A3K9M7"),
+            "http://[2001:db8::1]:7444/t/A3K9M7"
+        )
+        XCTAssertEqual(
+            DirectNetwork.qrURL(ip: "2001:db8::1", port: 7444, token: "A3K9M7"),
+            "HTTP://[2001:db8::1]:7444/T/A3K9M7"
+        )
+
+        let lan = DirectNetworkInterface(name: "en0", address: "192.168.1.20", label: "LAN · 192.168.1.20")
+        let pubA = DirectNetworkInterface(name: "en0", address: "2409:8a00:1234:5678::10", label: "IPv6 · 2409:8a00:1234:5678::10")
+        let pubB = DirectNetworkInterface(name: "en0", address: "2001:db8:abcd:0001::5", label: "IPv6 · 2001:db8:abcd:0001::5")
+        let active = [lan, pubA, pubB]
+
+        XCTAssertEqual(
+            DirectNetwork.resolveHostIP(hostHeader: "[2001:0DB8:abcd:1::5]:7444", clientIP: "2606:4700::1111", active: active, linkLocal: []),
+            "2001:db8:abcd:0001::5"
+        )
+        XCTAssertEqual(
+            DirectNetwork.resolveHostIP(hostHeader: "home.example.com:7444", clientIP: "2409:8a00:1234:5678::99", active: active, linkLocal: []),
+            "2409:8a00:1234:5678::10"
+        )
+        XCTAssertEqual(
+            DirectNetwork.resolveHostIP(hostHeader: "home.example.com:7444", clientIP: "2001:db8:abcd:9999::2", active: active, linkLocal: []),
+            "2001:db8:abcd:0001::5"
+        )
+        XCTAssertEqual(
+            DirectNetwork.resolveHostIP(hostHeader: "home.example.com:7444", clientIP: "2606:4700::1111", active: active, linkLocal: []),
+            "2409:8a00:1234:5678::10"
+        )
+    }
+
     func testOccupiedPortRecoveryAllowsPortChangeWhileDisabled() async throws {
         // Hold an occupied port on INADDR_ANY so enabling Direct Network on it fails.
         let (fd, occupiedPort) = try reservePort()

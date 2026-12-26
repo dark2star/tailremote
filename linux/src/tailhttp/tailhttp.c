@@ -193,7 +193,13 @@ static void *accept_loop(void *arg) {
                 conn->peer_port = ntohs(s4->sin_port);
             } else if (ss.ss_family == AF_INET6) {
                 struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&ss;
-                inet_ntop(AF_INET6, &s6->sin6_addr, conn->peer_ip, sizeof(conn->peer_ip));
+                if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
+                    struct in_addr v4;
+                    memcpy(&v4.s_addr, s6->sin6_addr.s6_addr + 12, 4);
+                    inet_ntop(AF_INET, &v4, conn->peer_ip, sizeof(conn->peer_ip));
+                } else {
+                    inet_ntop(AF_INET6, &s6->sin6_addr, conn->peer_ip, sizeof(conn->peer_ip));
+                }
                 conn->peer_port = ntohs(s6->sin6_port);
             }
 
@@ -245,36 +251,76 @@ int tailhttp_start(tailhttp_server_t *srv) {
     if (!srv || srv->started) return -1;
     if (pipe(srv->wake_pipe) != 0) return -1;
 
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        close(srv->wake_pipe[0]);
-        close(srv->wake_pipe[1]);
-        srv->wake_pipe[0] = srv->wake_pipe[1] = -1;
-        return -1;
-    }
-
+    int fd = -1;
     int opt = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(srv->port);
-    if (inet_pton(AF_INET, srv->bind_addr, &addr.sin_addr) != 1) {
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct in6_addr addr6_val;
+    if (inet_pton(AF_INET6, srv->bind_addr, &addr6_val) == 1) {
+        int is_any = IN6_IS_ADDR_UNSPECIFIED(&addr6_val);
+        fd = socket(AF_INET6, SOCK_STREAM, 0);
+        if (fd >= 0) {
+            int v6only = is_any ? 0 : 1;
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+            if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
+                struct sockaddr_in6 addr6;
+                memset(&addr6, 0, sizeof(addr6));
+                addr6.sin6_family = AF_INET6;
+                addr6.sin6_port = htons(srv->port);
+                addr6.sin6_addr = addr6_val;
+                if (bind(fd, (struct sockaddr *)&addr6, sizeof(addr6)) == 0 && listen(fd, 64) == 0) {
+                    socklen_t alen6 = sizeof(addr6);
+                    if (getsockname(fd, (struct sockaddr *)&addr6, &alen6) == 0) {
+                        srv->port = ntohs(addr6.sin6_port);
+                    }
+                } else {
+                    close(fd);
+                    fd = -1;
+                }
+            } else {
+                close(fd);
+                fd = -1;
+            }
+        }
+        if (fd < 0 && !is_any) {
+            close(srv->wake_pipe[0]);
+            close(srv->wake_pipe[1]);
+            srv->wake_pipe[0] = srv->wake_pipe[1] = -1;
+            return -1;
+        }
     }
 
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 64) != 0) {
-        close(fd);
-        close(srv->wake_pipe[0]);
-        close(srv->wake_pipe[1]);
-        srv->wake_pipe[0] = srv->wake_pipe[1] = -1;
-        return -1;
-    }
+    if (fd < 0) {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            close(srv->wake_pipe[0]);
+            close(srv->wake_pipe[1]);
+            srv->wake_pipe[0] = srv->wake_pipe[1] = -1;
+            return -1;
+        }
 
-    socklen_t alen = sizeof(addr);
-    if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0) {
-        srv->port = ntohs(addr.sin_port);
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(srv->port);
+        if (inet_pton(AF_INET6, srv->bind_addr, &addr6_val) == 1 && IN6_IS_ADDR_UNSPECIFIED(&addr6_val)) {
+            addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        } else if (inet_pton(AF_INET, srv->bind_addr, &addr.sin_addr) != 1) {
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        }
+
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 64) != 0) {
+            close(fd);
+            close(srv->wake_pipe[0]);
+            close(srv->wake_pipe[1]);
+            srv->wake_pipe[0] = srv->wake_pipe[1] = -1;
+            return -1;
+        }
+
+        socklen_t alen = sizeof(addr);
+        if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0) {
+            srv->port = ntohs(addr.sin_port);
+        }
     }
 
     srv->listen_fd = fd;

@@ -245,8 +245,8 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             tailhttp_send_error(conn, 404, "Session closed", NULL, false);
             return;
         }
-        const char *ips[8];
-        size_t ip_count = s->host_ip_count < 8 ? s->host_ip_count : 8;
+        const char *ips[16];
+        size_t ip_count = s->host_ip_count < 16 ? s->host_ip_count : 16;
         for (size_t i = 0; i < ip_count; ++i) {
             ips[i] = s->host_ips[i];
         }

@@ -66,6 +66,35 @@ int main() {
     CHECK(resolveDirectHostIP("192.168.1.20:7444", "192.168.1.55", active, linkLocal) == "192.168.1.20");
     CHECK(resolveDirectHostIP("host.local:7444", "192.168.1.55", emptyActive, linkLocal).empty());
 
+    // 2b. Public IPv6 filtering, bracketed URL formatting, and canonical/prefix host resolution
+    CHECK(isExcludedDirectIPv6("::"));
+    CHECK(isExcludedDirectIPv6("::1"));
+    CHECK(isExcludedDirectIPv6("fe80::1"));
+    CHECK(isExcludedDirectIPv6("fe80::1%12"));
+    CHECK(isExcludedDirectIPv6("ff02::1"));
+    CHECK(isExcludedDirectIPv6("::ffff:192.168.1.1"));
+    CHECK(isExcludedDirectIPv6("::192.168.1.1"));
+    CHECK(!isExcludedDirectIPv6("2001:db8::1"));
+    CHECK(!isExcludedDirectIPv6("2409:8a00::1"));
+    CHECK(!isExcludedDirectIPv6("fd7a:115c:a1e0::1"));
+
+    CHECK(isGlobalDirectIPv6("2001:db8::1"));
+    CHECK(isGlobalDirectIPv6("2409:8a00::1"));
+    CHECK(!isGlobalDirectIPv6("fd7a:115c:a1e0::1"));
+    CHECK(!isGlobalDirectIPv6("fe80::1"));
+
+    CHECK(directBaseURL("2001:db8::1", 7444) == "http://[2001:db8::1]:7444");
+    CHECK(directShareURL("2001:db8::1", 7444, "A3K9M7") == "http://[2001:db8::1]:7444/t/A3K9M7");
+    CHECK(directQRURL("2001:db8::1", 7444, "A3K9M7") == "HTTP://[2001:db8::1]:7444/T/A3K9M7");
+
+    DirectInterface pubV6A{"Ethernet", "2409:8a00:1234:5678::10", "IPv6 \xC2\xB7 2409:8a00:1234:5678::10"};
+    DirectInterface pubV6B{"Ethernet", "2001:db8:abcd:0001::5", "IPv6 \xC2\xB7 2001:db8:abcd:0001::5"};
+    const std::vector<DirectInterface> dualActive{wlan, pubV6A, pubV6B};
+    CHECK(resolveDirectHostIP("[2001:0DB8:abcd:1::5]:7444", "2606:4700::1111", dualActive, {}) == "2001:db8:abcd:0001::5");
+    CHECK(resolveDirectHostIP("home.example.com:7444", "2409:8a00:1234:5678::99", dualActive, {}) == "2409:8a00:1234:5678::10");
+    CHECK(resolveDirectHostIP("home.example.com:7444", "2001:db8:abcd:9999::2", dualActive, {}) == "2001:db8:abcd:0001::5");
+    CHECK(resolveDirectHostIP("home.example.com:7444", "2606:4700::1111", dualActive, {}) == "2409:8a00:1234:5678::10");
+
     // 3. Per-boot local management key persistence & safe removal
     {
         wchar_t tempRoot[MAX_PATH]{};

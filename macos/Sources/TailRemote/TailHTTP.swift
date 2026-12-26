@@ -486,7 +486,9 @@ final class TailHTTPConnection: @unchecked Sendable {
         let ip: String
         let clientPort: UInt16
         if case .hostPort(let host, let port) = connection.endpoint {
-            ip = "\(host)"
+            let rawHost = "\(host)"
+            let withoutZone = rawHost.split(separator: "%", maxSplits: 1).first.map(String.init) ?? rawHost
+            ip = DirectNetwork.normalizeMappedIPv4(withoutZone)
             clientPort = port.rawValue
         } else {
             ip = "unknown"

@@ -162,7 +162,14 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         if (directOn && directServer && boundDirectPort > 0) {
             auto ifaces = listDirectInterfaces();
-            std::string hostIP = ifaces.empty() ? std::string{} : ifaces.front().address;
+            std::string hostIP;
+            for (const auto& iface : ifaces) {
+                if (iface.address.find(':') == std::string::npos) {
+                    hostIP = iface.address;
+                    break;
+                }
+            }
+            if (hostIP.empty() && !ifaces.empty()) hostIP = ifaces.front().address;
             directMdns.start(deviceName(), hostIP, boundDirectPort, "http");
             return;
         }
@@ -364,7 +371,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         registerDirectAuth(*srv, state);
         registerCommonRoutes(*srv, true, state);
 
-        if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
+        const bool bound = options
+            ? srv->bind_to_port("127.0.0.1", next.port)
+            : (srv->bind_to_port("::", next.port) || srv->bind_to_port("0.0.0.0", next.port));
+        if (!bound) {
             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
             if (applyErr) *applyErr = err;
             std::lock_guard lock(mutex);

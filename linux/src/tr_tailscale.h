@@ -70,6 +70,20 @@ bool tr_tailscale_peer_network_path(const tr_ts_status_t *st, const char *peer_i
 /* Collect local IPv4 addresses (non-loopback) for Direct Network fallback. Returns count written. */
 size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out);
 
+/* Return true if ip is a non-routable/excluded IPv6 literal for Direct Network (::, ::1, fe80::/10, ff00::/8, ::ffff:0:0/96). */
+bool tr_tailscale_is_excluded_ipv6(const char *ip);
+
+/* Return true if ip is a global unicast IPv6 literal (2000::/3). */
+bool tr_tailscale_is_global_ipv6(const char *ip);
+
+/* Collect local IPv4 and usable global/ULA IPv6 addresses ordered IPv4-first (then stable public IPv6, temp public IPv6, ULA IPv6). */
+size_t tr_tailscale_local_ips(char out[][64], size_t max_out);
+
+/* Collect direct-mode ICE host candidate IPs, placing any local IP matching host_hdr or client_ip family/prefix first. */
+size_t tr_tailscale_resolve_direct_ips(const char *host_hdr, const char *client_ip,
+                                       const char in[][64], size_t in_count,
+                                       char out[][64], size_t max_out);
+
 /* Sanitize a hostname into a Tailscale DNS label (RFC 1035). Returns length written. */
 size_t tr_tailscale_sanitize_hostname(const char *hostname, char *out, size_t out_cap);
 

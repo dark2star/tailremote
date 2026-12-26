@@ -285,8 +285,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
 
     /* Collect host IPs for ICE answer */
-    char ip_storage[8][64];
-    const char *host_ips[8];
+    char ip_storage[16][64];
+    const char *host_ips[16];
     size_t ip_count = 0;
     char ts_ipv4[64] = {0};
     char ts_ipv6[64] = {0};
@@ -308,7 +308,10 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
             ip_count++;
         }
     } else {
-        size_t n = tr_tailscale_local_ipv4s(ip_storage, 7);
+        char all_ips[16][64];
+        size_t found = tr_tailscale_local_ips(all_ips, 16);
+        const char *host_hdr = tailhttp_header(req, "Host");
+        size_t n = tr_tailscale_resolve_direct_ips(host_hdr, owner, all_ips, found, ip_storage, 16);
         for (size_t i = 0; i < n; ++i) {
             host_ips[ip_count] = ip_storage[i];
             ip_count++;

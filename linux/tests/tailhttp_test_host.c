@@ -66,6 +66,7 @@ static void on_request_cb(tailhttp_conn_t *conn, const tailhttp_req_t *req, void
         tr_jb_obj_begin(&jb);
         tr_jb_kv_bool(&jb, "ok", true);
         tr_jb_kv_str(&jb, "service", "tailhttp");
+        tr_jb_kv_str(&jb, "peerIp", req->peer_ip);
         tr_jb_kv_uint(&jb, "port", tailhttp_port(ctx->srv));
         tr_jb_obj_end(&jb);
         size_t len = 0;
@@ -158,8 +159,8 @@ static void on_request_cb(tailhttp_conn_t *conn, const tailhttp_req_t *req, void
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "Usage: %s <web_dir> <upload_dir>\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "Usage: %s <web_dir> <upload_dir> [bind_addr]\n", argv[0]);
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);
@@ -171,7 +172,7 @@ int main(int argc, char **argv) {
     };
 
     tailhttp_config_t cfg = {
-        .bind_addr = "127.0.0.1",
+        .bind_addr = (argc == 4) ? argv[3] : "127.0.0.1",
         .port = 0,
         .on_request = on_request_cb,
         .is_streaming = is_streaming_cb,

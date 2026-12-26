@@ -93,7 +93,17 @@ final class DirectNetworkAdvertiser: NSObject, NetServiceDelegate, @unchecked Se
         let displayName = resolvedName.isEmpty ? "Mac" : resolvedName
         let trimmedURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedURL = (trimmedURL?.isEmpty == false) ? trimmedURL : nil
-        let resolvedHost = resolvedURL == nil ? (host ?? DirectNetwork.interfaces().first?.address) : nil
+        let resolvedHost: String?
+        if resolvedURL == nil {
+            if let host {
+                resolvedHost = host
+            } else {
+                let ifaces = DirectNetwork.interfaces()
+                resolvedHost = ifaces.first(where: { !$0.address.contains(":") })?.address ?? ifaces.first?.address
+            }
+        } else {
+            resolvedHost = nil
+        }
         let nextConfig = AdvertisedConfig(
             name: displayName,
             host: resolvedHost,

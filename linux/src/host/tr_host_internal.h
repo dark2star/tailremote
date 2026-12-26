@@ -47,7 +47,7 @@ typedef struct tr_session {
     char owner[64];
     char client_id[65];
     char display_id[64];
-    char host_ips[8][64];
+    char host_ips[16][64];
     size_t host_ip_count;
     bool direct;
     int fps;
